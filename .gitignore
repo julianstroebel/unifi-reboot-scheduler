@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+data/
+.env
+*.db
+*.db-wal
+*.db-shm
+.secret_key
+.idea/
+.vscode/

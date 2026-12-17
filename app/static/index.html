@@ -1,0 +1,36 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>UniFi Reboot Scheduler</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="side">
+    <div class="brand">
+      <div class="logo">⟳</div>
+      <div>UniFi Reboot<small>Scheduler</small></div>
+    </div>
+    <nav class="nav">
+      <a href="#/dashboard" data-route="dashboard"><span class="ico">◎</span>Übersicht</a>
+      <a href="#/jobs" data-route="jobs"><span class="ico">⏱</span>Zeitpläne</a>
+      <a href="#/devices" data-route="devices"><span class="ico">▦</span>Geräte</a>
+      <a href="#/consoles" data-route="consoles"><span class="ico">⌂</span>Konsolen</a>
+      <a href="#/history" data-route="history"><span class="ico">☰</span>Verlauf</a>
+      <a href="#/settings" data-route="settings"><span class="ico">⚙</span>Einstellungen</a>
+    </nav>
+    <div class="spacer"></div>
+    <div class="foot">
+      <span id="whoami"></span>
+      <button class="ghost sm" id="logout" title="Abmelden">Abmelden</button>
+    </div>
+  </aside>
+  <main id="view"></main>
+</div>
+<div id="toasts"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>

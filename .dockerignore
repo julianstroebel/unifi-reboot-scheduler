@@ -1,0 +1,10 @@
+.git
+.github
+data
+tools
+**/__pycache__
+**/*.pyc
+.venv
+venv
+*.md
+docker-compose*.yml

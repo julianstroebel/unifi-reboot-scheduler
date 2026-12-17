@@ -1,0 +1,30 @@
+services:
+  unifi-reboot-scheduler:
+    build: .
+    # Alternativ das fertige Image aus der GitHub Container Registry nutzen:
+    # image: ghcr.io/julianstroebel/unifi-reboot-scheduler:latest
+    container_name: unifi-reboot-scheduler
+    restart: unless-stopped
+    environment:
+      # --- Zugangsdaten für das Webinterface -------------------------------
+      ADMIN_USERNAME: admin
+      ADMIN_PASSWORD: bitte-aendern            # unbedingt ändern!
+
+      # Schlüssel für Sessions und die Verschlüsselung der gespeicherten API-Keys.
+      # Lang und zufällig wählen, z. B.:  openssl rand -base64 48
+      # Leer lassen = wird beim ersten Start erzeugt und in ./data gespeichert.
+      SECRET_KEY: ""
+
+      # --- Port, auf dem das Webinterface im Container lauscht ---------------
+      WEB_PORT: 8080                          # muss zum rechten Wert unter "ports" passen
+
+      # --- Optional ---------------------------------------------------------
+      TZ: Europe/Berlin                       # Standard-Zeitzone (im Webinterface änderbar)
+      # COOKIE_SECURE: "true"                 # wenn das UI per HTTPS (Reverse Proxy) erreichbar ist
+      # SESSION_HOURS: 12                     # Gültigkeit einer Anmeldung
+      # FORWARDED_ALLOW_IPS: "172.16.0.0/12"  # IPs des Reverse Proxys (für echte Client-IP)
+      # LOG_LEVEL: info
+    ports:
+      - "8080:8080"                           # "<Host-Port>:<WEB_PORT>"
+    volumes:
+      - ./data:/data

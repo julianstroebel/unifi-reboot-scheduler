@@ -1,0 +1,115 @@
+# UniFi Reboot Scheduler
+
+Kleiner Docker-Container mit Webinterface, um UniFi-Geräte (Gateways, Switches, Access Points, …) **zeitgesteuert neu zu starten** – auch als **Ketten mit fester Reihenfolge** über eine oder mehrere UniFi-Konsolen hinweg.
+
+- Beliebig viele **UniFi-Konsolen per API-Key** (UDM / UDM Pro / UDM SE, UCG, UX, Cloud Key Gen2+, selbst gehostete UniFi Network Application)
+- **Neustart-Ketten**: Schritt 1 → Schritt 2 → …; Geräte innerhalb eines Schritts starten gleichzeitig neu
+- Pro Schritt: *warten bis wieder online* (mit Timeout), *Pause danach*, *bei Fehler abbrechen oder fortfahren*
+- Zeitpläne: täglich, wöchentlich (Wochentage), monatlich, einmalig, Cron-Ausdruck oder nur manuell
+- Geräteübersicht mit Live-Status und Einzel-Neustart per Klick
+- Verlauf mit vollständigem Protokoll jedes Laufs, laufende Ketten abbrechbar
+- Optionale Webhook-Benachrichtigung (Discord, Slack, Mattermost, Home Assistant, n8n, …)
+- API-Keys werden verschlüsselt gespeichert, Login mit Brute-Force-Schutz, Container läuft ohne Root-Rechte
+
+Zugangsdaten und Port stehen in der `docker-compose.yml`, alles andere wird im Webinterface eingestellt.
+
+## Schnellstart
+
+```bash
+git clone https://github.com/julianstroebel/unifi-reboot-scheduler.git
+cd unifi-reboot-scheduler
+# docker-compose.yml anpassen: ADMIN_PASSWORD, SECRET_KEY, Port
+docker compose up -d --build
+```
+
+Danach `http://<host>:8080` öffnen und mit den Zugangsdaten aus der Compose-Datei anmelden.
+
+### Fertiges Image statt selbst bauen
+
+Jeder Push auf `main` baut per GitHub Actions ein Multi-Arch-Image (amd64/arm64) nach
+`ghcr.io/julianstroebel/unifi-reboot-scheduler:latest`. In der `docker-compose.yml` dazu
+`build: .` durch `image: ghcr.io/julianstroebel/unifi-reboot-scheduler:latest` ersetzen.
+
+## Konfiguration (docker-compose.yml)
+
+| Variable | Pflicht | Beschreibung |
+|---|---|---|
+| `ADMIN_USERNAME` | – | Benutzername für das Webinterface (Standard `admin`) |
+| `ADMIN_PASSWORD` | **ja** | Passwort für das Webinterface. Ohne Passwort startet der Container nicht. |
+| `SECRET_KEY` | empfohlen | Schlüssel für Sessions und die Verschlüsselung der API-Keys. Leer = wird erzeugt und in `./data/.secret_key` abgelegt. **Nach Änderung müssen die API-Keys neu eingetragen werden.** |
+| `WEB_PORT` | – | Port, auf dem das Webinterface im Container lauscht (Standard `8080`). Rechte Seite von `ports` muss gleich sein. |
+| `TZ` | – | Standard-Zeitzone (im Webinterface überschreibbar) |
+| `COOKIE_SECURE` | – | `true`, wenn das UI nur per HTTPS (Reverse Proxy) erreichbar ist |
+| `SESSION_HOURS` | – | Gültigkeit einer Anmeldung in Stunden (Standard 12) |
+| `FORWARDED_ALLOW_IPS` | – | IPs/Netze eines Reverse Proxys, damit die echte Client-IP erkannt wird |
+| `PUID` / `PGID` | – | Benutzer/Gruppe, mit denen die App läuft (Standard 10001) |
+
+Ändert man den Port, beide Stellen anpassen:
+
+```yaml
+    environment:
+      WEB_PORT: 9090
+    ports:
+      - "9090:9090"
+```
+
+Daten (SQLite-Datenbank, ggf. generierter Schlüssel) liegen im Volume `./data`.
+
+## UniFi API-Key erstellen
+
+1. In der UniFi-Konsole **UniFi Network → Einstellungen → Control Plane → Integrationen** öffnen
+2. **API-Key erstellen**, Namen vergeben, Key kopieren (wird nur einmal angezeigt)
+3. Im Webinterface unter **Konsolen → Konsole hinzufügen** URL (z. B. `https://192.168.1.1`) und Key eintragen
+4. Bei selbstsigniertem Zertifikat „SSL-Zertifikat prüfen“ ausgeschaltet lassen
+
+Der Key hat die Rechte des Benutzers, der ihn erstellt hat – zum Neustarten braucht es einen Administrator.
+Benötigt wird eine aktuelle UniFi Network Version (9.x oder neuer) mit der offiziellen *Network Integration API*.
+Der Container muss die Konsole im Netzwerk erreichen können.
+
+## So funktioniert eine Kette
+
+```
+Schritt 1: Gateway                       ── warten bis online (max. 600 s) ── Pause 60 s
+Schritt 2: Core-Switch                   ── warten bis online ── Pause 60 s
+Schritt 3: AP Wohnzimmer + AP Büro + …   ── gleichzeitig, warten bis online
+```
+
+Für jedes Gerät gilt:
+
+1. Neustart über `POST …/sites/{site}/devices/{device}/actions` mit `{"action": "RESTART"}` auslösen
+   (Fallback: Legacy-Endpunkt `cmd/devmgr`, falls die Aktion nicht unterstützt wird)
+2. Warten, bis das Gerät offline geht oder sich die Uptime zurücksetzt (Fenster einstellbar)
+3. Warten, bis es wieder `ONLINE` ist – sonst gilt der Schritt nach dem Timeout als fehlgeschlagen
+
+Startet man das Gateway bzw. die Konsole selbst neu, ist die API kurz nicht erreichbar – das wird als „offline“
+gewertet und es wird gewartet, bis die Konsole und das Gerät wieder da sind.
+
+Schlägt ein Schritt fehl, bricht die Kette ab (oder läuft weiter, wenn „fortfahren“ gewählt ist).
+Ein Zeitplan läuft nie doppelt; ist eine Kette zum nächsten Termin noch aktiv, wird der Termin übersprungen.
+
+## Hinter einem Reverse Proxy
+
+Für HTTPS den Container z. B. hinter Traefik, Caddy oder Nginx Proxy Manager betreiben und
+`COOKIE_SECURE: "true"` sowie `FORWARDED_ALLOW_IPS` setzen. Den Port dann nur intern freigeben.
+
+## Entwicklung
+
+```bash
+pip install -r requirements.txt
+
+# Mock einer UniFi-Konsole (6 Geräte, API-Key "test")
+uvicorn tools.mock_unifi:app --port 9443 &
+
+# App starten
+DATA_DIR=./data ADMIN_PASSWORD=dev WEB_PORT=8080 python -m app
+# -> Konsole mit URL http://127.0.0.1:9443 und Key "test" anlegen
+
+# End-to-End-Test (startet Mock und App selbst)
+python tests/smoke_test.py
+```
+
+Aufbau: FastAPI + APScheduler + SQLite im Backend (`app/`), Vanilla-JS-Oberfläche ohne Build-Schritt (`app/static/`).
+
+## Lizenz
+
+MIT

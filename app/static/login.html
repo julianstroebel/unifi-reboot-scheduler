@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Anmelden – UniFi Reboot Scheduler</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="login-wrap">
+  <div class="card login">
+    <div class="brand">
+      <div class="logo">⟳</div>
+      <div>UniFi Reboot Scheduler<small>Bitte anmelden</small></div>
+    </div>
+    <form id="f" autocomplete="on">
+      <label class="field"><span>Benutzername</span>
+        <input type="text" name="username" autocomplete="username" required autofocus></label>
+      <label class="field"><span>Passwort</span>
+        <input type="password" name="password" autocomplete="current-password" required></label>
+      <div id="err" class="alert err" hidden></div>
+      <button class="primary" type="submit">Anmelden</button>
+    </form>
+  </div>
+</div>
+<script>
+  const form = document.getElementById('f');
+  const err = document.getElementById('err');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    err.hidden = true;
+    const btn = form.querySelector('button');
+    btn.disabled = true;
+    try {
+      const r = await fetch('/api/login', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json', 'X-Requested-With': 'fetch'},
+        body: JSON.stringify({username: form.username.value, password: form.password.value}),
+      });
+      if (r.ok) { location.href = '/'; return; }
+      const data = await r.json().catch(() => ({}));
+      err.textContent = data.detail || 'Anmeldung fehlgeschlagen';
+      err.hidden = false;
+    } catch (ex) {
+      err.textContent = 'Server nicht erreichbar';
+      err.hidden = false;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+</script>
+</body>
+</html>
