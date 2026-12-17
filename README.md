@@ -2,6 +2,8 @@
 
 Kleiner Docker-Container mit Webinterface, um UniFi-Geräte (Gateways, Switches, Access Points, …) **zeitgesteuert neu zu starten** – auch als **Ketten mit fester Reihenfolge** über eine oder mehrere UniFi-Konsolen hinweg.
 
+![Übersicht](docs/screenshots/dashboard.png)
+
 - Beliebig viele **UniFi-Konsolen per API-Key** (UDM / UDM Pro / UDM SE, UCG, UX, Cloud Key Gen2+, selbst gehostete UniFi Network Application)
 - **Neustart-Ketten**: Schritt 1 → Schritt 2 → …; Geräte innerhalb eines Schritts starten gleichzeitig neu
 - Pro Schritt: *warten bis wieder online* (mit Timeout), *Pause danach*, *bei Fehler abbrechen oder fortfahren*
@@ -12,6 +14,26 @@ Kleiner Docker-Container mit Webinterface, um UniFi-Geräte (Gateways, Switches,
 - API-Keys werden verschlüsselt gespeichert, Login mit Brute-Force-Schutz, Container läuft ohne Root-Rechte
 
 Zugangsdaten und Port stehen in der `docker-compose.yml`, alles andere wird im Webinterface eingestellt.
+
+## Screenshots
+
+**Neustart-Kette bearbeiten** – Schritte nacheinander, Geräte eines Schritts gleichzeitig; pro Schritt Timeout, Pause und Fehlerverhalten:
+
+![Zeitplan-Editor mit Neustart-Kette](docs/screenshots/editor.png)
+
+**Zeitpläne** – nächster und letzter Lauf, aktivieren/deaktivieren, sofort ausführen:
+
+![Zeitpläne](docs/screenshots/jobs.png)
+
+**Geräte** – alle Geräte aller Konsolen mit Live-Status und Einzel-Neustart:
+
+![Geräteübersicht](docs/screenshots/devices.png)
+
+**Protokoll eines Laufs** – jeder Schritt mit Zeitstempel, live während die Kette läuft:
+
+![Lauf-Protokoll](docs/screenshots/run-log.png)
+
+<sub>Screenshots mit Demo-Daten.</sub>
 
 ## Schnellstart
 
