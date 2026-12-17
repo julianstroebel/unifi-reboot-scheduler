@@ -1,8 +1,8 @@
 services:
   unifi-reboot-scheduler:
-    build: .
-    # Alternativ das fertige Image aus der GitHub Container Registry nutzen:
-    # image: ghcr.io/julianstroebel/unifi-reboot-scheduler:latest
+    image: ghcr.io/julianstroebel/unifi-reboot-scheduler:latest
+    # Alternativ selbst aus dem geklonten Repo bauen (statt "image"):
+    # build: .
     container_name: unifi-reboot-scheduler
     restart: unless-stopped
     environment:

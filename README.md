@@ -15,20 +15,34 @@ Zugangsdaten und Port stehen in der `docker-compose.yml`, alles andere wird im W
 
 ## Schnellstart
 
+Es reicht die [`docker-compose.yml`](docker-compose.yml) – das fertige Image
+(`ghcr.io/julianstroebel/unifi-reboot-scheduler:latest`, amd64/arm64) wird automatisch geladen.
+
 ```bash
-git clone https://github.com/julianstroebel/unifi-reboot-scheduler.git
-cd unifi-reboot-scheduler
+mkdir unifi-reboot-scheduler && cd unifi-reboot-scheduler
+curl -O https://raw.githubusercontent.com/julianstroebel/unifi-reboot-scheduler/main/docker-compose.yml
 # docker-compose.yml anpassen: ADMIN_PASSWORD, SECRET_KEY, Port
-docker compose up -d --build
+docker compose up -d
 ```
 
 Danach `http://<host>:8080` öffnen und mit den Zugangsdaten aus der Compose-Datei anmelden.
 
-### Fertiges Image statt selbst bauen
+Update auf die neueste Version:
 
-Jeder Push auf `main` baut per GitHub Actions ein Multi-Arch-Image (amd64/arm64) nach
-`ghcr.io/julianstroebel/unifi-reboot-scheduler:latest`. In der `docker-compose.yml` dazu
-`build: .` durch `image: ghcr.io/julianstroebel/unifi-reboot-scheduler:latest` ersetzen.
+```bash
+docker compose pull && docker compose up -d
+```
+
+### Selbst bauen
+
+```bash
+git clone https://github.com/julianstroebel/unifi-reboot-scheduler.git
+cd unifi-reboot-scheduler
+# in docker-compose.yml "image:" auskommentieren und "build: ." aktivieren
+docker compose up -d --build
+```
+
+Jeder Push auf `main` baut per GitHub Actions ein neues Image (`latest`); Git-Tags `v1.2.3` erzeugen zusätzlich Versions-Tags.
 
 ## Konfiguration (docker-compose.yml)
 
