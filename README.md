@@ -1,14 +1,15 @@
 # UniFi Reboot Scheduler
 
-Kleiner Docker-Container mit Webinterface, um UniFi-Geräte (Gateways, Switches, Access Points, …) **zeitgesteuert neu zu starten** – auch als **Ketten mit fester Reihenfolge** über eine oder mehrere UniFi-Konsolen hinweg.
+Kleiner Docker-Container mit Webinterface, um UniFi-Geräte (Gateways, Switches, Access Points, …) **zeitgesteuert neu zu starten** und **ausstehende Firmware-Updates nach Zeitplan einzuspielen** – auch als **Ketten mit fester Reihenfolge** über eine oder mehrere UniFi-Konsolen hinweg.
 
 ![Übersicht](docs/screenshots/dashboard.png)
 
 - Beliebig viele **UniFi-Konsolen per API-Key** (UDM / UDM Pro / UDM SE, UCG, UX, Cloud Key Gen2+, selbst gehostete UniFi Network Application)
 - **Neustart-Ketten**: Schritt 1 → Schritt 2 → …; Geräte innerhalb eines Schritts starten gleichzeitig neu
-- Pro Schritt: *warten bis wieder online* (mit Timeout), *Pause danach*, *bei Fehler abbrechen oder fortfahren*
+- **Update-Ketten**: ausstehende Firmware-Updates nach Zeitplan installieren, ebenfalls Schritt für Schritt; Geräte ohne Update werden übersprungen
+- Pro Schritt: *warten bis wieder online* bzw. *bis das Update abgeschlossen ist* (mit Timeout), *Pause danach*, *bei Fehler abbrechen oder fortfahren*
 - Zeitpläne: täglich, wöchentlich (Wochentage), monatlich, einmalig, Cron-Ausdruck oder nur manuell
-- Geräteübersicht mit Live-Status und Einzel-Neustart per Klick
+- Geräteübersicht mit Live-Status, Firmware-Stand, verfügbaren Updates sowie Einzel-Neustart und Einzel-Update per Klick
 - Verlauf mit vollständigem Protokoll jedes Laufs, laufende Ketten abbrechbar
 - Optionale Webhook-Benachrichtigung (Discord, Slack, Mattermost, Home Assistant, n8n, …)
 - API-Keys werden verschlüsselt gespeichert, Login mit Brute-Force-Schutz, Container läuft ohne Root-Rechte
@@ -21,11 +22,11 @@ Zugangsdaten und Port stehen in der `docker-compose.yml`, alles andere wird im W
 
 ![Zeitplan-Editor mit Neustart-Kette](docs/screenshots/editor.png)
 
-**Zeitpläne** – nächster und letzter Lauf, aktivieren/deaktivieren, sofort ausführen:
+**Zeitpläne** – Neustart- und Update-Ketten, nächster und letzter Lauf, aktivieren/deaktivieren, sofort ausführen:
 
 ![Zeitpläne](docs/screenshots/jobs.png)
 
-**Geräte** – alle Geräte aller Konsolen mit Live-Status und Einzel-Neustart:
+**Geräte** – alle Geräte aller Konsolen mit Live-Status, verfügbaren Firmware-Updates, Einzel-Neustart und -Update:
 
 ![Geräteübersicht](docs/screenshots/devices.png)
 
@@ -119,6 +120,24 @@ Für jedes Gerät gilt:
 
 Startet man das Gateway bzw. die Konsole selbst neu, ist die API kurz nicht erreichbar – das wird als „offline“
 gewertet und es wird gewartet, bis die Konsole und das Gerät wieder da sind.
+
+### Update-Ketten
+
+Ein Zeitplan mit der Aktion **Firmware-Update** installiert die Firmware, die der UniFi-Controller für das Gerät anbietet
+(dieselbe wie „Update“ in der UniFi-Oberfläche). Für jedes Gerät gilt:
+
+1. Prüfen, ob ein Update aussteht (Feld `firmwareUpdatable` der Integration-API, sonst Legacy-Feld `upgradable`).
+   Ist die Firmware aktuell, wird das Gerät übersprungen – der Schritt gilt trotzdem als erfolgreich.
+2. Update starten über `{"action": "UPGRADE"}` (Fallback: Legacy `cmd/devmgr` mit `{"cmd": "upgrade"}`)
+3. Warten, bis das Gerät mit neuer Firmware wieder `ONLINE` ist (Standard-Timeout 30 min, einstellbar)
+
+Typische Reihenfolge: erst Access Points, dann Switches, zum Schluss Gateway – so bleibt das Netz zur Konsole möglichst lange erreichbar.
+Im Geräte-Picker übernimmt **„Alle mit Update auswählen“** alle Geräte mit ausstehendem Update in einen Schritt.
+
+> Hinweis: Welche Wege eine Konsole für Firmware-Updates per API-Key zulässt, hängt von der UniFi-Network-Version ab.
+> Ist keiner verfügbar, steht das im Protokoll des Laufs (z. B. „Aktion UPGRADE nicht unterstützt“).
+
+### Fehler und Überschneidungen
 
 Schlägt ein Schritt fehl, bricht die Kette ab (oder läuft weiter, wenn „fortfahren“ gewählt ist).
 Ein Zeitplan läuft nie doppelt; ist eine Kette zum nächsten Termin noch aktiv, wird der Termin übersprungen.

@@ -269,18 +269,43 @@ _device_cache: dict[str, tuple[float, list]] = {}
 DEVICE_CACHE_SECONDS = 20
 
 
+async def _fill_update_status(client: UnifiClient, site_id: str, raw: list[dict], devices: list[dict]) -> None:
+    """The device list may omit firmware details; fetch them per device if needed."""
+    missing = [i for i, d in enumerate(devices) if d["update_available"] is None or not d["firmware"]]
+    if not missing:
+        return
+    sem = asyncio.Semaphore(8)
+
+    async def detail(i: int) -> None:
+        async with sem:
+            try:
+                full = await client.device(site_id, devices[i]["device_id"])
+            except UnifiError:
+                return
+        merged = device_summary({**raw[i], **full})
+        for key in ("firmware", "update_available", "update_to"):
+            if devices[i][key] in (None, "") and merged[key] not in (None, ""):
+                devices[i][key] = merged[key]
+
+    await asyncio.gather(*(detail(i) for i in missing))
+
+
 async def _console_inventory(console: dict) -> dict:
     out = {"console_id": console["id"], "console_name": console["name"], "error": None, "sites": []}
     try:
         async with console_client(console) as client:
             sites = await client.sites()
             for site in sites:
-                devices = await client.devices(site["id"])
+                site_ref = site.get("internalReference") or ""
+                raw = await client.devices(site["id"])
+                legacy = await client.legacy_devices(site_ref) or {}
+                devices = [device_summary(d, legacy.get(str(d.get("macAddress", "")).lower())) for d in raw]
+                await _fill_update_status(client, site["id"], raw, devices)
                 out["sites"].append({
                     "site_id": site["id"],
-                    "site_ref": site.get("internalReference") or "",
-                    "site_name": site.get("name") or site.get("internalReference") or site["id"],
-                    "devices": sorted((device_summary(d) for d in devices), key=lambda d: d["name"].lower()),
+                    "site_ref": site_ref,
+                    "site_name": site.get("name") or site_ref or site["id"],
+                    "devices": sorted(devices, key=lambda d: d["name"].lower()),
                 })
             if client.prefix and client.prefix != console["api_prefix"]:
                 db.execute("UPDATE consoles SET api_prefix = ? WHERE id = ?", (client.prefix, console["id"]))
@@ -315,22 +340,34 @@ class RebootIn(BaseModel):
     wait_online: bool = True
 
 
-@app.post("/api/devices/reboot")
-async def reboot_device(body: RebootIn):
+def _single_device_run(body: RebootIn, kind: str) -> dict:
     _get_console(body.device.console_id)
     settings = db.get_settings()
+    label = "Manuelles Update" if kind == "update" else "Manueller Neustart"
     job = {
         "id": None,
-        "name": f"Manueller Neustart: {body.device.name or body.device.device_id}",
+        "kind": kind,
+        "name": f"{label}: {body.device.name or body.device.device_id}",
         "steps": [{
             "devices": [body.device.model_dump()],
             "wait_online": body.wait_online,
-            "timeout": settings["default_timeout"],
+            "timeout": settings["default_update_timeout" if kind == "update" else "default_timeout"],
             "delay": 0,
             "on_error": "stop",
         }],
     }
+    _device_cache.clear()
     return {"run_id": runner.start(job, "manual")}
+
+
+@app.post("/api/devices/reboot")
+async def reboot_device(body: RebootIn):
+    return _single_device_run(body, "reboot")
+
+
+@app.post("/api/devices/update")
+async def update_device(body: RebootIn):
+    return _single_device_run(body, "update")
 
 
 # ====================================================================== jobs
@@ -344,6 +381,7 @@ class Step(BaseModel):
 
 class JobIn(BaseModel):
     name: str = Field(min_length=1, max_length=100)
+    kind: Literal["reboot", "update"] = "reboot"
     enabled: bool = True
     schedule: dict
     steps: list[Step] = Field(min_length=1, max_length=50)
@@ -396,8 +434,8 @@ async def create_job(body: JobIn):
     _validate_job(body)
     ts = db.now()
     job_id = db.execute(
-        "INSERT INTO jobs(name, enabled, schedule, steps, created_at, updated_at) VALUES (?,?,?,?,?,?)",
-        (body.name.strip(), int(body.enabled), json.dumps(body.schedule),
+        "INSERT INTO jobs(name, kind, enabled, schedule, steps, created_at, updated_at) VALUES (?,?,?,?,?,?,?)",
+        (body.name.strip(), body.kind, int(body.enabled), json.dumps(body.schedule),
          json.dumps([s.model_dump() for s in body.steps]), ts, ts),
     )
     job = _get_job(job_id)
@@ -410,8 +448,8 @@ async def update_job(job_id: int, body: JobIn):
     _get_job(job_id)
     _validate_job(body)
     db.execute(
-        "UPDATE jobs SET name=?, enabled=?, schedule=?, steps=?, updated_at=? WHERE id=?",
-        (body.name.strip(), int(body.enabled), json.dumps(body.schedule),
+        "UPDATE jobs SET name=?, kind=?, enabled=?, schedule=?, steps=?, updated_at=? WHERE id=?",
+        (body.name.strip(), body.kind, int(body.enabled), json.dumps(body.schedule),
          json.dumps([s.model_dump() for s in body.steps]), db.now(), job_id),
     )
     job = _get_job(job_id)
@@ -453,7 +491,7 @@ async def run_job(job_id: int):
 @app.get("/api/runs")
 async def list_runs(limit: int = 100, job_id: int | None = None):
     limit = max(1, min(limit, 1000))
-    cols = "id, job_id, job_name, trigger, status, started_at, finished_at"
+    cols = "id, job_id, job_name, kind, trigger, status, started_at, finished_at"
     if job_id is not None:
         return db.query(f"SELECT {cols} FROM runs WHERE job_id = ? ORDER BY id DESC LIMIT ?", (job_id, limit))
     return db.query(f"SELECT {cols} FROM runs ORDER BY id DESC LIMIT ?", (limit,))
@@ -486,6 +524,7 @@ class SettingsIn(BaseModel):
     timezone: str = Field(min_length=1, max_length=64)
     poll_interval: int = Field(ge=3, le=120)
     default_timeout: int = Field(ge=30, le=7200)
+    default_update_timeout: int = Field(1800, ge=60, le=7200)
     default_delay: int = Field(ge=0, le=7200)
     offline_window: int = Field(ge=10, le=1800)
     history_days: int = Field(ge=1, le=3650)

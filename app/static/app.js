@@ -208,11 +208,11 @@ $('#logout').addEventListener('click', async () => {
 /* =================================================================== dashboard */
 async function viewDashboard() {
   view.innerHTML = `
-    <div class="page-head"><div><h1>Übersicht</h1><p>Geplante Neustarts deiner UniFi-Geräte</p></div>
+    <div class="page-head"><div><h1>Übersicht</h1><p>Geplante Neustarts und Firmware-Updates deiner UniFi-Geräte</p></div>
       <div class="row"><a class="btn primary" href="#/jobs" data-act="newjob">+ Neuer Zeitplan</a></div></div>
     <div class="stats" id="stats"></div>
     <div class="grid-2">
-      <div class="card"><div class="card-head"><h2>Anstehende Neustarts</h2><a href="#/jobs" class="small">Alle Zeitpläne →</a></div><div id="upcoming"></div></div>
+      <div class="card"><div class="card-head"><h2>Anstehende Läufe</h2><a href="#/jobs" class="small">Alle Zeitpläne →</a></div><div id="upcoming"></div></div>
       <div class="card"><div class="card-head"><h2>Letzte Läufe</h2><a href="#/history" class="small">Verlauf →</a></div><div id="recent"></div></div>
     </div>`;
   bindActions(view, {
@@ -232,10 +232,11 @@ async function viewDashboard() {
       <div class="card stat"><div class="label">Konsolen</div><div class="value">${consoles.length}</div></div>
       <div class="card stat"><div class="label">Geräte online</div><div class="value">${devs ? `${devs.filter((d) => d.state === 'ONLINE').length}<span class="muted" style="font-size:16px"> / ${devs.length}</span>` : '…'}</div></div>
       <div class="card stat"><div class="label">Aktive Zeitpläne</div><div class="value">${active.length}<span class="muted" style="font-size:16px"> / ${jobs.length}</span></div></div>
-      <div class="card stat"><div class="label">Nächster Neustart</div><div class="value" style="font-size:17px;margin-top:8px">${next[0] ? `${esc(fmtDate(next[0].next_run))}<div class="small muted">${esc(next[0].name)}</div>` : '–'}</div></div>
+      <div class="card stat"><div class="label">Nächster Lauf</div><div class="value" style="font-size:17px;margin-top:8px">${next[0] ? `${esc(fmtDate(next[0].next_run))}<div class="small muted">${esc(next[0].name)}</div>` : '–'}</div></div>
+      ${devs && devs.some((d) => d.update_available) ? `<a class="card stat" href="#/devices" style="color:inherit"><div class="label">Updates verfügbar</div><div class="value" style="color:var(--accent)">⬆ ${devs.filter((d) => d.update_available).length}</div></a>` : ''}
       ${running ? `<div class="card stat"><div class="label">Laufende Ketten</div><div class="value">${running}</div></div>` : ''}`;
     $('#upcoming').innerHTML = next.length ? `<table><tbody>${next.slice(0, 6).map((j) => `
-      <tr><td><b>${esc(j.name)}</b><div class="small muted">${esc(describeSchedule(j.schedule))}</div></td>
+      <tr><td><b>${esc(j.name)}</b> ${kindBadge(j.kind)}<div class="small muted">${esc(describeSchedule(j.schedule))}</div></td>
       <td class="actions"><div>${esc(fmtDate(j.next_run))}</div><div class="small muted">${esc(fmtRel(j.next_run))}</div></td></tr>`).join('')}</tbody></table>`
       : `<div class="empty">${consoles.length ? 'Keine geplanten Neustarts.' : 'Füge zuerst unter „Konsolen“ eine UniFi-Konsole hinzu.'}</div>`;
     $('#recent').innerHTML = runs.length ? `<table><tbody>${runs.map((r) => `
@@ -365,14 +366,16 @@ function openConsoleEditor(c, onSaved) {
 /* =================================================================== devices */
 async function viewDevices() {
   view.innerHTML = `
-    <div class="page-head"><div><h1>Geräte</h1><p>Alle Geräte aller Konsolen – einzeln sofort neu starten</p></div>
-      <div class="row"><input type="text" id="q" placeholder="Suchen…" style="width:220px"><button data-act="refresh">↻ Aktualisieren</button></div></div>
+    <div class="page-head"><div><h1>Geräte</h1><p>Alle Geräte aller Konsolen – einzeln sofort neu starten oder aktualisieren</p></div>
+      <div class="row"><label class="check small"><input type="checkbox" id="onlyupd"> nur mit Update</label>
+        <input type="text" id="q" placeholder="Suchen…" style="width:220px"><button data-act="refresh">↻ Aktualisieren</button></div></div>
     <div id="errs"></div>
     <div id="list"><div class="card"><div class="empty">Lade Geräte…</div></div></div>`;
 
   let inv = [];
   const draw = () => {
     const q = $('#q').value.trim().toLowerCase();
+    const onlyUpd = $('#onlyupd').checked;
     $('#errs').innerHTML = inv.filter((c) => c.error).map((c) => `<div class="alert err" style="margin-bottom:12px"><b>${esc(c.console_name)}:</b> ${esc(c.error)}</div>`).join('');
     if (!inv.length) {
       $('#list').innerHTML = `<div class="card"><div class="empty">Keine Konsolen eingerichtet. <a href="#/consoles">Konsole hinzufügen →</a></div></div>`;
@@ -381,13 +384,14 @@ async function viewDevices() {
     const blocks = [];
     for (const c of inv) {
       for (const s of c.sites) {
-        const devs = s.devices.filter((d) => !q || [d.name, d.model, d.ip, d.mac].some((x) => (x || '').toLowerCase().includes(q)));
+        const devs = s.devices.filter((d) => (!q || [d.name, d.model, d.ip, d.mac].some((x) => (x || '').toLowerCase().includes(q)))
+          && (!onlyUpd || d.update_available));
         if (!devs.length) continue;
         blocks.push(`<div class="card"><div class="card-head"><h2>${esc(c.console_name)} <span class="muted" style="font-weight:500">· ${esc(s.site_name)}</span></h2><span class="small muted">${devs.length} Geräte</span></div>
           <div class="table-wrap"><table><thead><tr><th>Name</th><th>Modell</th><th>IP</th><th>MAC</th><th>Firmware</th><th>Status</th><th></th></tr></thead><tbody>
           ${devs.map((d) => `<tr><td><b>${esc(d.name)}</b></td><td>${esc(d.model)}</td><td class="mono">${esc(d.ip)}</td><td class="mono">${esc(d.mac)}</td>
-            <td class="mono">${esc(d.firmware || '–')}</td><td>${devBadge(d.state)}</td>
-            <td class="actions"><button class="sm" data-act="reboot" data-key="${esc(`${c.console_id}|${s.site_id}|${d.device_id}`)}">⟳ Neustart</button></td></tr>`).join('')}
+            <td>${fwCell(d)}</td><td>${devBadge(d.state)}</td>
+            <td class="actions">${d.update_available ? `<button class="sm" data-act="update" data-key="${esc(`${c.console_id}|${s.site_id}|${d.device_id}`)}">⬆ Update</button> ` : ''}<button class="sm" data-act="reboot" data-key="${esc(`${c.console_id}|${s.site_id}|${d.device_id}`)}">⟳ Neustart</button></td></tr>`).join('')}
           </tbody></table></div></div>`);
       }
     }
@@ -398,8 +402,20 @@ async function viewDevices() {
     draw();
   };
   $('#q').addEventListener('input', draw);
+  $('#onlyupd').addEventListener('change', draw);
   bindActions(view, {
     refresh: async (_d, el) => { el.disabled = true; try { await load(true); } finally { el.disabled = false; } },
+    update: async (d) => {
+      const dev = flatDevices(inv).find((x) => devKey(x) === d.key);
+      if (!dev) return;
+      const to = dev.update_to ? ` auf <b>${esc(dev.update_to)}</b>` : '';
+      if (!await confirmDialog(`Firmware von <b>${esc(dev.name)}</b> (${esc(dev.model)}) jetzt von ${esc(dev.firmware || '?')}${to} aktualisieren? Das Gerät startet dabei neu.`, { ok: 'Jetzt aktualisieren', danger: true })) return;
+      try {
+        const r = await api('POST', '/api/devices/update', { device: pickRef(dev), wait_online: true });
+        store.inventory = null;
+        openRunModal(r.run_id);
+      } catch (e) { toast(e.message, 'err'); }
+    },
     reboot: async (d) => {
       const dev = flatDevices(inv).find((x) => devKey(x) === d.key);
       if (!dev) return;
@@ -413,13 +429,27 @@ async function viewDevices() {
   await load(false);
 }
 
+function fwCell(d) {
+  const ver = `<span class="mono">${esc(d.firmware || '–')}</span>`;
+  if (!d.update_available) return ver;
+  return `${ver} <span class="badge info" title="Update verfügbar">⬆ ${esc(d.update_to || 'Update')}</span>`;
+}
+
+const fwChip = (d) => (d.update_available
+  ? `<span class="badge info" title="Update verfügbar">⬆ ${esc(d.update_to || 'Update')}</span>`
+  : d.update_available === false ? '<span class="badge plain" title="Firmware aktuell">aktuell</span>' : '');
+
+const kindBadge = (kind) => (kind === 'update'
+  ? '<span class="badge info plain">⬆ Update</span>'
+  : '<span class="badge plain">⟳ Neustart</span>');
+
 const pickRef = (d) => ({ console_id: d.console_id, site_id: d.site_id, site_ref: d.site_ref || '', device_id: d.device_id,
   name: d.name || '', mac: d.mac || '', model: d.model || '' });
 
 /* =================================================================== jobs */
 async function viewJobs() {
   view.innerHTML = `
-    <div class="page-head"><div><h1>Zeitpläne</h1><p>Zeitgesteuerte Neustart-Ketten: Schritte laufen nacheinander, Geräte innerhalb eines Schritts gleichzeitig</p></div>
+    <div class="page-head"><div><h1>Zeitpläne</h1><p>Zeitgesteuerte Neustart- und Update-Ketten: Schritte laufen nacheinander, Geräte innerhalb eines Schritts gleichzeitig</p></div>
       <button class="primary" data-act="add">+ Neuer Zeitplan</button></div>
     <div class="card"><div class="table-wrap" id="list"><div class="empty">Lade…</div></div></div>`;
 
@@ -439,7 +469,7 @@ async function viewJobs() {
           : j.last_run ? `<a href="#" data-act="run" data-id="${j.last_run.id}">${runBadge(j.last_run.status)}</a><div class="small muted">${esc(fmtDate(j.last_run.started_at))}</div>` : '<span class="muted">–</span>';
         return `<tr>
           <td><label class="switch"><input type="checkbox" data-toggle="${j.id}" ${j.enabled ? 'checked' : ''}><span class="slider"></span></label></td>
-          <td><b>${esc(j.name)}</b><div class="small muted">${esc(describeSchedule(j.schedule))}</div></td>
+          <td><b>${esc(j.name)}</b> ${kindBadge(j.kind)}<div class="small muted">${esc(describeSchedule(j.schedule))}</div></td>
           <td><div class="small">${chain}</div><div class="small muted">${j.steps.length} Schritt(e), ${devCount} Gerät(e)</div></td>
           <td>${j.next_run ? `${esc(fmtDate(j.next_run))}<div class="small muted">${esc(fmtRel(j.next_run))}</div>` : `<span class="muted">${j.enabled ? '–' : 'deaktiviert'}</span>`}</td>
           <td>${last}</td>
@@ -461,7 +491,10 @@ async function viewJobs() {
     run: (d) => openRunModal(+d.id),
     runnow: async (d) => {
       const j = jobs.find((x) => x.id === +d.id);
-      if (!await confirmDialog(`Kette <b>${esc(j.name)}</b> jetzt ausführen? Alle enthaltenen Geräte werden neu gestartet.`, { ok: 'Jetzt ausführen', danger: true })) return;
+      const what = j.kind === 'update'
+        ? 'Alle enthaltenen Geräte mit verfügbarem Update werden aktualisiert und starten dabei neu.'
+        : 'Alle enthaltenen Geräte werden neu gestartet.';
+      if (!await confirmDialog(`Kette <b>${esc(j.name)}</b> jetzt ausführen? ${what}`, { ok: 'Jetzt ausführen', danger: true })) return;
       try {
         const r = await api('POST', `/api/jobs/${j.id}/run`);
         draw();
@@ -493,9 +526,12 @@ async function viewJobs() {
 async function openJobEditor(job, onSaved) {
   const settings = await api('GET', '/api/settings');
   const isNew = !job || !job.id;
-  const newStep = () => ({ devices: [], wait_online: true, timeout: settings.default_timeout, delay: settings.default_delay, on_error: 'stop' });
-  const draft = job ? structuredClone({ name: job.name, enabled: job.enabled, schedule: job.schedule, steps: job.steps })
-    : { name: '', enabled: true, schedule: { type: 'weekly', days: [6], time: '04:00' }, steps: [newStep()] };
+  const defTimeout = (kind) => (kind === 'update' ? settings.default_update_timeout : settings.default_timeout);
+  const presetKind = job?.kind || 'reboot';
+  const newStep = () => ({ devices: [], wait_online: true, timeout: defTimeout(draft.kind), delay: settings.default_delay, on_error: 'stop' });
+  const draft = job ? structuredClone({ name: job.name, kind: presetKind, enabled: job.enabled, schedule: job.schedule, steps: job.steps })
+    : { name: '', kind: presetKind, enabled: true, schedule: { type: 'weekly', days: [6], time: '04:00' }, steps: [] };
+  if (!draft.steps.length) draft.steps.push(newStep());
   const sch = { type: 'daily', time: '04:00', days: [6], day: '1', datetime: '', expr: '0 4 * * 0', ...draft.schedule };
 
   const m = openModal({
@@ -504,7 +540,11 @@ async function openJobEditor(job, onSaved) {
     body: `
       <div class="stack">
         <div class="form-grid">
-          <label class="field"><span>Name</span><input type="text" id="jname" maxlength="100" placeholder="z. B. Wöchentlicher Neustart Netzwerk" value="${esc(draft.name)}"></label>
+          <label class="field full"><span>Name</span><input type="text" id="jname" maxlength="100" placeholder="z. B. Wöchentlicher Neustart Netzwerk" value="${esc(draft.name)}"></label>
+          <label class="field"><span>Aktion</span><select id="jkind">
+            <option value="reboot" ${draft.kind === 'reboot' ? 'selected' : ''}>⟳ Neustart</option>
+            <option value="update" ${draft.kind === 'update' ? 'selected' : ''}>⬆ Firmware-Update (ausstehende Updates installieren)</option></select>
+            <small id="kindhint"></small></label>
           <label class="field"><span>Status</span><label class="check" style="margin-top:8px"><span class="switch"><input type="checkbox" id="jenabled" ${draft.enabled ? 'checked' : ''}><span class="slider"></span></span> aktiv</label></label>
         </div>
         <div class="card"><div class="card-head"><h3>Zeitplan</h3><span class="small muted">Zeitzone: ${esc(settings.timezone)}</span></div>
@@ -524,7 +564,7 @@ async function openJobEditor(job, onSaved) {
             <div class="full small muted" data-s="manual">Wird nur über „▶ Jetzt“ ausgeführt.</div>
           </div></div></div>
         <div>
-          <div class="row" style="margin-bottom:10px"><h3 class="grow">Neustart-Kette</h3><span class="small muted">Geräte eines Schritts starten gleichzeitig neu, Schritte nacheinander.</span></div>
+          <div class="row" style="margin-bottom:10px"><h3 class="grow" id="chainhead"></h3><span class="small muted" id="chainhint"></span></div>
           <div class="steps" id="steps"></div>
           <button type="button" data-act="addstep" style="margin-top:12px">+ Schritt hinzufügen</button>
         </div>
@@ -543,6 +583,24 @@ async function openJobEditor(job, onSaved) {
   $('#stype', root).addEventListener('change', syncScheduleVisibility);
   syncScheduleVisibility();
 
+  const syncKindTexts = () => {
+    const upd = draft.kind === 'update';
+    $('#chainhead', root).textContent = upd ? 'Update-Kette' : 'Neustart-Kette';
+    $('#chainhint', root).textContent = upd
+      ? 'Geräte eines Schritts werden gleichzeitig aktualisiert, Schritte nacheinander. Geräte ohne ausstehendes Update werden übersprungen.'
+      : 'Geräte eines Schritts starten gleichzeitig neu, Schritte nacheinander.';
+    $('#kindhint', root).textContent = upd
+      ? 'Installiert die vom Controller angebotene Firmware; das Gerät startet dabei neu.'
+      : '';
+  };
+  $('#jkind', root).addEventListener('change', (e) => {
+    const old = draft.kind;
+    draft.kind = e.target.value;
+    draft.steps.forEach((s) => { if (s.timeout === defTimeout(old)) s.timeout = defTimeout(draft.kind); });
+    syncKindTexts();
+    renderSteps();
+  });
+
   let inventory = null;
   let invError = null;
   const openPickers = new Set();
@@ -559,11 +617,11 @@ async function openJobEditor(job, onSaved) {
         const live = known.get(devKey(d));
         const missing = inventory && !live && !failedConsoles.has(d.console_id);
         return `<span class="chip" title="${esc(d.model)} ${esc(d.mac)}">${esc(live?.name || d.name)} <span class="sub">${esc(live?.model || d.model)}</span>
-          ${live ? devBadge(live.state) : missing ? '<span class="badge err">nicht gefunden</span>' : ''}
+          ${live ? (draft.kind === 'update' ? fwChip(live) : '') + devBadge(live.state) : missing ? '<span class="badge err">nicht gefunden</span>' : ''}
           <button type="button" data-act="rmdev" data-step="${i}" data-key="${esc(devKey(d))}" title="Entfernen">×</button></span>`;
       }).join('');
       const picker = openPickers.has(i) ? renderPicker(i, devs, s, usage) : '';
-      return `${i > 0 ? `<div class="connector">${draft.steps[i - 1].wait_online ? 'wenn wieder online' : 'danach'}${draft.steps[i - 1].delay ? ` + ${draft.steps[i - 1].delay} s Pause` : ''}</div>` : ''}
+      return `${i > 0 ? `<div class="connector">${draft.steps[i - 1].wait_online ? (draft.kind === 'update' ? 'wenn Update abgeschlossen' : 'wenn wieder online') : 'danach'}${draft.steps[i - 1].delay ? ` + ${draft.steps[i - 1].delay} s Pause` : ''}</div>` : ''}
         <div class="step">
           <div class="step-head"><div class="step-num">${i + 1}</div><b class="grow">Schritt ${i + 1}</b>
             <button type="button" class="ghost icon" data-act="up" data-step="${i}" ${i === 0 ? 'disabled' : ''} title="Nach oben">↑</button>
@@ -574,7 +632,7 @@ async function openJobEditor(job, onSaved) {
               <button type="button" class="sm" data-act="picker" data-step="${i}">${openPickers.has(i) ? 'Auswahl schließen' : '+ Geräte'}</button></div>
             ${picker}
             <div class="step-opts">
-              <label class="check"><input type="checkbox" data-f="wait_online" data-step="${i}" ${s.wait_online ? 'checked' : ''}> warten bis wieder online, max.</label>
+              <label class="check"><input type="checkbox" data-f="wait_online" data-step="${i}" ${s.wait_online ? 'checked' : ''}> ${draft.kind === 'update' ? 'warten bis Update abgeschlossen' : 'warten bis wieder online'}, max.</label>
               <span class="row" style="gap:6px"><input type="number" min="30" max="7200" data-f="timeout" data-step="${i}" value="${s.timeout}" ${s.wait_online ? '' : 'disabled'}> s</span>
               <span class="row" style="gap:6px">Pause danach <input type="number" min="0" max="7200" data-f="delay" data-step="${i}" value="${s.delay}"> s</span>
               <span class="row" style="gap:6px">Bei Fehler <select data-f="on_error" data-step="${i}">
@@ -599,17 +657,21 @@ async function openJobEditor(job, onSaved) {
       const k = devKey(d);
       const other = usage.get(k) && usage.get(k) !== i + 1 ? `<span class="badge plain">Schritt ${usage.get(k)}</span>` : '';
       return `${head}<label data-name="${esc(`${d.name} ${d.model} ${d.ip}`.toLowerCase())}"><input type="checkbox" data-pick="${i}" value="${esc(k)}" ${sel.has(k) ? 'checked' : ''}>
-        <span class="grow"><b>${esc(d.name)}</b> <span class="muted small">${esc(d.model)} · ${esc(d.ip || d.mac)}</span></span>${other}${devBadge(d.state)}</label>`;
+        <span class="grow"><b>${esc(d.name)}</b> <span class="muted small">${esc(d.model)} · ${esc(d.ip || d.mac)} · ${esc(d.firmware || '?')}</span></span>${other}${fwChip(d)}${devBadge(d.state)}</label>`;
     }).join('');
     const errs = inventory.filter((c) => c.error).map((c) => `<div class="alert err small" style="margin-bottom:6px">${esc(c.console_name)}: ${esc(c.error)}</div>`).join('');
-    return `<div>${errs}<input type="text" placeholder="Filtern…" data-filter="${i}" style="margin-bottom:6px"><div class="picker" data-pk="${i}">${rows}</div></div>`;
+    const updCount = devs.filter((d) => d.update_available).length;
+    const bulk = draft.kind === 'update'
+      ? `<button type="button" class="sm" data-act="pickupd" data-step="${i}" ${updCount ? '' : 'disabled'}>⬆ Alle mit Update auswählen (${updCount})</button>`
+      : '';
+    return `<div>${errs}<div class="row" style="margin-bottom:6px"><input type="text" placeholder="Filtern…" data-filter="${i}" class="grow" style="width:auto">${bulk}</div><div class="picker" data-pk="${i}">${rows}</div></div>`;
   };
 
   root.addEventListener('input', (e) => {
     const t = e.target;
     if (t.dataset.filter !== undefined) {
       const q = t.value.toLowerCase();
-      $$('label[data-name]', t.parentElement).forEach((l) => { l.hidden = !l.dataset.name.includes(q); });
+      $$('label[data-name]', t.closest('div:not(.row)')).forEach((l) => { l.hidden = !l.dataset.name.includes(q); });
       return;
     }
     if (t.dataset.f && t.type === 'number') draft.steps[+t.dataset.step][t.dataset.f] = parseInt(t.value || '0', 10);
@@ -656,6 +718,12 @@ async function openJobEditor(job, onSaved) {
     up: (d) => move(+d.step, -1),
     down: (d) => move(+d.step, 1),
     picker: (d) => { const i = +d.step; openPickers.has(i) ? openPickers.delete(i) : openPickers.add(i); renderSteps(); },
+    pickupd: (d) => {
+      const step = draft.steps[+d.step];
+      const have = new Set(draft.steps.flatMap((x) => x.devices.map(devKey)));
+      flatDevices(inventory).filter((x) => x.update_available && !have.has(devKey(x))).forEach((x) => step.devices.push(pickRef(x)));
+      renderSteps();
+    },
     rmdev: (d) => { const s = draft.steps[+d.step]; s.devices = s.devices.filter((x) => devKey(x) !== d.key); renderSteps(); },
     save: async (_d, el) => {
       const type = $('#stype', root).value;
@@ -666,7 +734,7 @@ async function openJobEditor(job, onSaved) {
       if (type === 'monthly') schedule.day = $('#sday', root).value;
       if (type === 'once') schedule.datetime = $('#sdt', root).value;
       if (type === 'cron') schedule.expr = $('#sexpr', root).value.trim();
-      const body = { name: $('#jname', root).value.trim(), enabled: $('#jenabled', root).checked, schedule, steps: draft.steps };
+      const body = { name: $('#jname', root).value.trim(), kind: draft.kind, enabled: $('#jenabled', root).checked, schedule, steps: draft.steps };
       if (!body.name) { msg('Bitte einen Namen eingeben.', 'err'); $('#jname', root).focus(); return; }
       if (!body.steps.some((s) => s.devices.length)) { msg('Bitte mindestens ein Gerät auswählen.', 'err'); return; }
       el.disabled = true;
@@ -680,6 +748,7 @@ async function openJobEditor(job, onSaved) {
   });
 
   if (isNew) openPickers.add(0);
+  syncKindTexts();
   renderSteps();
   if (isNew) $('#jname', root).focus();
   loadInventory().then((inv) => { inventory = inv; }).catch((e) => { invError = e.message; })
@@ -689,13 +758,13 @@ async function openJobEditor(job, onSaved) {
 /* =================================================================== history & runs */
 async function viewHistory() {
   view.innerHTML = `
-    <div class="page-head"><div><h1>Verlauf</h1><p>Alle ausgeführten Neustart-Ketten mit Protokoll</p></div>
+    <div class="page-head"><div><h1>Verlauf</h1><p>Alle ausgeführten Neustart- und Update-Ketten mit Protokoll</p></div>
       <button class="danger" data-act="clear">Verlauf leeren</button></div>
     <div class="card"><div class="table-wrap" id="list"><div class="empty">Lade…</div></div></div>`;
   const draw = async () => {
     const runs = await api('GET', '/api/runs?limit=300');
     $('#list').innerHTML = runs.length ? `<table><thead><tr><th>#</th><th>Name</th><th>Auslöser</th><th>Start</th><th>Dauer</th><th>Status</th><th></th></tr></thead><tbody>
-      ${runs.map((r) => `<tr style="cursor:pointer" data-act="run" data-id="${r.id}"><td class="muted">${r.id}</td><td><b>${esc(r.job_name)}</b></td>
+      ${runs.map((r) => `<tr style="cursor:pointer" data-act="run" data-id="${r.id}"><td class="muted">${r.id}</td><td><b>${esc(r.job_name)}</b> ${kindBadge(r.kind)}</td>
         <td>${r.trigger === 'manual' ? 'manuell' : 'Zeitplan'}</td><td>${esc(fmtDate(r.started_at))}</td>
         <td>${esc(fmtDuration(r.started_at, r.finished_at))}</td><td>${runBadge(r.status)}</td><td class="actions"><span class="muted">Protokoll →</span></td></tr>`).join('')}
       </tbody></table>` : '<div class="empty">Noch keine Läufe.</div>';
@@ -763,6 +832,8 @@ async function viewSettings() {
       <div class="card"><div class="card-head"><h2>Neustart-Verhalten</h2></div><div class="card-body form-grid">
         <label class="field"><span>Standard-Timeout „wieder online“ (s)</span><input type="number" name="default_timeout" min="30" max="7200" value="${s.default_timeout}">
           <small>Vorgabe für neue Schritte</small></label>
+        <label class="field"><span>Standard-Timeout Firmware-Update (s)</span><input type="number" name="default_update_timeout" min="60" max="7200" value="${s.default_update_timeout}">
+          <small>Vorgabe für neue Schritte in Update-Zeitplänen</small></label>
         <label class="field"><span>Standard-Pause nach einem Schritt (s)</span><input type="number" name="default_delay" min="0" max="7200" value="${s.default_delay}">
           <small>Vorgabe für neue Schritte</small></label>
         <label class="field"><span>Abfrageintervall (s)</span><input type="number" name="poll_interval" min="3" max="120" value="${s.poll_interval}">
@@ -791,7 +862,7 @@ async function viewSettings() {
   const f = $('#sf');
   const values = () => ({
     timezone: f.timezone.value,
-    history_days: +f.history_days.value, default_timeout: +f.default_timeout.value, default_delay: +f.default_delay.value,
+    history_days: +f.history_days.value, default_timeout: +f.default_timeout.value, default_update_timeout: +f.default_update_timeout.value, default_delay: +f.default_delay.value,
     poll_interval: +f.poll_interval.value, offline_window: +f.offline_window.value,
     webhook_url: f.webhook_url.value.trim(), webhook_mode: f.webhook_mode.value,
   });

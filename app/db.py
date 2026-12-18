@@ -50,13 +50,21 @@ SETTING_DEFAULTS: dict[str, Any] = {
     "timezone": config.DEFAULT_TZ,
     "poll_interval": 10,          # seconds between status checks while waiting
     "default_timeout": 600,       # default "wait until online" timeout per step
+    "default_update_timeout": 1800,  # default "wait until update finished" timeout per step
     "default_delay": 60,          # default pause after a step
     "offline_window": 180,        # how long to wait for a device to go offline
     "history_days": 60,           # keep run history this many days
     "webhook_url": "",
     "webhook_mode": "failure",    # never | failure | always
 }
-INT_SETTINGS = {"poll_interval", "default_timeout", "default_delay", "offline_window", "history_days"}
+INT_SETTINGS = {"poll_interval", "default_timeout", "default_update_timeout", "default_delay",
+                "offline_window", "history_days"}
+
+# Columns added after v1.0.0: (table, column, definition)
+MIGRATIONS = [
+    ("jobs", "kind", "TEXT NOT NULL DEFAULT 'reboot'"),   # reboot | update
+    ("runs", "kind", "TEXT NOT NULL DEFAULT 'reboot'"),
+]
 
 _lock = threading.RLock()
 _conn: sqlite3.Connection | None = None
@@ -73,6 +81,10 @@ def init() -> None:
     _conn.row_factory = sqlite3.Row
     _conn.execute("PRAGMA journal_mode=WAL")
     _conn.executescript(SCHEMA)
+    for table, column, definition in MIGRATIONS:
+        existing = {r["name"] for r in _conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in existing:
+            _conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
 
 def query(sql: str, args: tuple | list = ()) -> list[dict]:

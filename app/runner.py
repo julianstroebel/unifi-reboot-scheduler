@@ -87,8 +87,9 @@ class Runner:
         if job_id is not None and job_id in self.job_runs:
             raise AlreadyRunning(f"„{job['name']}“ läuft bereits (Lauf #{self.job_runs[job_id]})")
         run_id = db.execute(
-            "INSERT INTO runs(job_id, job_name, trigger, status, started_at) VALUES (?, ?, ?, 'running', ?)",
-            (job_id, job["name"], trigger, db.now()),
+            "INSERT INTO runs(job_id, job_name, kind, trigger, status, started_at) "
+            "VALUES (?, ?, ?, ?, 'running', ?)",
+            (job_id, job["name"], job.get("kind", "reboot"), trigger, db.now()),
         )
         task = asyncio.create_task(self._run(run_id, job))
         self.tasks[run_id] = task
@@ -133,7 +134,9 @@ class Runner:
         settings = db.get_settings()
         steps = job.get("steps") or []
         consoles = {c["id"]: c for c in db.query("SELECT * FROM consoles")}
-        rl.info(f"Starte „{job['name']}“ mit {len(steps)} Schritt(en)")
+        kind = job.get("kind", "reboot")
+        what = "Firmware-Update" if kind == "update" else "Neustart"
+        rl.info(f"Starte {what} „{job['name']}“ mit {len(steps)} Schritt(en)")
         had_errors = False
         for idx, step in enumerate(steps, 1):
             devices = step.get("devices") or []
@@ -141,7 +144,7 @@ class Runner:
             rl.info(f"Schritt {idx}/{len(steps)}: {names or '(keine Geräte)'}")
             if devices:
                 results = await asyncio.gather(
-                    *(self._reboot(rl, consoles, dev, step, settings) for dev in devices))
+                    *(self._device(kind, rl, consoles, dev, step, settings) for dev in devices))
                 if all(results):
                     rl.ok(f"Schritt {idx} abgeschlossen")
                 else:
@@ -171,19 +174,9 @@ class Runner:
         uptime = await client.device_uptime(site_id, device_id) if want_uptime else None
         return state, uptime
 
-    async def _reboot(self, rl: RunLog, consoles: dict, dev: dict, step: dict, settings: dict) -> bool:
+    async def _device(self, kind: str, rl: RunLog, consoles: dict, dev: dict, step: dict,
+                      settings: dict) -> bool:
         name = dev.get("name") or dev.get("device_id", "?")
-        try:
-            return await self._reboot_inner(rl, consoles, dev, step, settings, name)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001
-            log.exception("Reboot of %s crashed", name)
-            rl.error(f"{name}: unerwarteter Fehler – {exc}")
-            return False
-
-    async def _reboot_inner(self, rl: RunLog, consoles: dict, dev: dict, step: dict,
-                            settings: dict, name: str) -> bool:
         console = consoles.get(dev.get("console_id"))
         if not console:
             rl.error(f"{name}: die zugehörige Konsole existiert nicht mehr")
@@ -193,61 +186,128 @@ class Runner:
         except crypto.DecryptError as exc:
             rl.error(f"{name}: {exc}")
             return False
+        try:
+            async with client:
+                if kind == "update":
+                    return await self._update_inner(client, rl, dev, step, settings, name)
+                return await self._reboot_inner(client, rl, dev, step, settings, name)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            log.exception("%s of %s crashed", kind, name)
+            rl.error(f"{name}: unerwarteter Fehler – {exc}")
+            return False
 
+    async def _update_inner(self, client: UnifiClient, rl: RunLog, dev: dict, step: dict,
+                            settings: dict, name: str) -> bool:
+        site_id, device_id = dev["site_id"], dev["device_id"]
+        mac, site_ref = dev.get("mac") or "", dev.get("site_ref") or ""
+        poll = max(3, settings["poll_interval"])
+        try:
+            before = await client.firmware_status(site_id, device_id, mac, site_ref)
+        except UnifiError as exc:
+            rl.error(f"{name}: Gerät nicht abrufbar – {exc}")
+            return False
+        current = before["current"] or "?"
+        if before["available"] is False:
+            rl.ok(f"{name}: Firmware {current} ist aktuell – kein Update nötig")
+            return True
+        if before["available"] is None:
+            rl.warn(f"{name}: Update-Status nicht ermittelbar (Firmware {current}) – Update wird trotzdem angestoßen")
+        else:
+            rl.info(f"{name}: Update verfügbar {current} → {before['target'] or 'neue Version'}")
+        if before["state"] != "ONLINE":
+            rl.warn(f"{name}: aktueller Status {before['state']} – Update wird trotzdem angestoßen")
+
+        try:
+            method = await client.upgrade(site_id, device_id, mac, site_ref)
+        except UnifiError as exc:
+            rl.error(f"{name}: Update konnte nicht gestartet werden – {exc}")
+            return False
+        rl.info(f"{name}: Update gestartet" + (" (über Legacy-API)" if method == "legacy" else ""))
+
+        if not step.get("wait_online", True):
+            return True
+
+        timeout = int(step.get("timeout") or settings["default_update_timeout"])
+        started = time.monotonic()
+        seen_busy = False
+        while True:
+            await asyncio.sleep(poll)
+            elapsed = int(time.monotonic() - started)
+            try:
+                now = await client.firmware_status(site_id, device_id, mac, site_ref)
+            except UnifiError:
+                now = {"state": "UNREACHABLE", "current": "", "available": None, "target": ""}
+            if now["state"] != "ONLINE":
+                if not seen_busy:
+                    rl.info(f"{name}: Update läuft ({now['state']})")
+                seen_busy = True
+            else:
+                changed = bool(now["current"]) and now["current"] != before["current"]
+                if changed or (seen_busy and now["available"] is False):
+                    rl.ok(f"{name}: Update abgeschlossen nach {elapsed} s – Firmware {now['current'] or '?'}")
+                    return True
+            if elapsed >= timeout:
+                rl.error(f"{name}: Update nach {timeout} s nicht abgeschlossen "
+                         f"(Status {now['state']}, Firmware {now['current'] or '?'})")
+                return False
+
+    async def _reboot_inner(self, client: UnifiClient, rl: RunLog, dev: dict, step: dict,
+                            settings: dict, name: str) -> bool:
         site_id, device_id = dev["site_id"], dev["device_id"]
         poll = max(3, settings["poll_interval"])
-        async with client:
-            try:
-                before = await client.device(site_id, device_id)
-            except UnifiError as exc:
-                rl.error(f"{name}: Gerät nicht abrufbar – {exc}")
-                return False
-            uptime_before = await client.device_uptime(site_id, device_id)
-            state = before.get("state")
-            if state and state != "ONLINE":
-                rl.warn(f"{name}: aktueller Status {state} – Neustart wird trotzdem ausgelöst")
+        try:
+            before = await client.device(site_id, device_id)
+        except UnifiError as exc:
+            rl.error(f"{name}: Gerät nicht abrufbar – {exc}")
+            return False
+        uptime_before = await client.device_uptime(site_id, device_id)
+        state = before.get("state")
+        if state and state != "ONLINE":
+            rl.warn(f"{name}: aktueller Status {state} – Neustart wird trotzdem ausgelöst")
 
-            try:
-                method = await client.restart(site_id, device_id, dev.get("mac"), dev.get("site_ref"))
-            except UnifiError as exc:
-                rl.error(f"{name}: Neustart fehlgeschlagen – {exc}")
-                return False
-            rl.info(f"{name}: Neustart ausgelöst" + (" (über Legacy-API)" if method == "legacy" else ""))
+        try:
+            method = await client.restart(site_id, device_id, dev.get("mac"), dev.get("site_ref"))
+        except UnifiError as exc:
+            rl.error(f"{name}: Neustart fehlgeschlagen – {exc}")
+            return False
+        rl.info(f"{name}: Neustart ausgelöst" + (" (über Legacy-API)" if method == "legacy" else ""))
 
-            if not step.get("wait_online", True):
+        if not step.get("wait_online", True):
+            return True
+
+        timeout = int(step.get("timeout") or settings["default_timeout"])
+        started = time.monotonic()
+        window = min(settings["offline_window"], timeout)
+
+        # Phase 1: make sure the device actually went down (or its uptime reset).
+        went_down = False
+        while time.monotonic() - started < window:
+            await asyncio.sleep(poll)
+            state, uptime = await self._probe(client, site_id, device_id, uptime_before is not None)
+            if state != "ONLINE":
+                went_down = True
+                rl.info(f"{name}: offline ({state})")
+                break
+            if uptime_before is not None and uptime is not None and uptime < uptime_before:
+                went_down = True
+                rl.info(f"{name}: Neustart erkannt (Uptime zurückgesetzt)")
+                break
+        if not went_down:
+            rl.warn(f"{name}: innerhalb von {window} s keinen Offline-Zustand beobachtet")
+
+        # Phase 2: wait until it is back online.
+        while True:
+            state, _ = await self._probe(client, site_id, device_id, False)
+            elapsed = int(time.monotonic() - started)
+            if state == "ONLINE":
+                rl.ok(f"{name}: wieder online nach {elapsed} s")
                 return True
-
-            timeout = int(step.get("timeout") or settings["default_timeout"])
-            started = time.monotonic()
-            window = min(settings["offline_window"], timeout)
-
-            # Phase 1: make sure the device actually went down (or its uptime reset).
-            went_down = False
-            while time.monotonic() - started < window:
-                await asyncio.sleep(poll)
-                state, uptime = await self._probe(client, site_id, device_id, uptime_before is not None)
-                if state != "ONLINE":
-                    went_down = True
-                    rl.info(f"{name}: offline ({state})")
-                    break
-                if uptime_before is not None and uptime is not None and uptime < uptime_before:
-                    went_down = True
-                    rl.info(f"{name}: Neustart erkannt (Uptime zurückgesetzt)")
-                    break
-            if not went_down:
-                rl.warn(f"{name}: innerhalb von {window} s keinen Offline-Zustand beobachtet")
-
-            # Phase 2: wait until it is back online.
-            while True:
-                state, _ = await self._probe(client, site_id, device_id, False)
-                elapsed = int(time.monotonic() - started)
-                if state == "ONLINE":
-                    rl.ok(f"{name}: wieder online nach {elapsed} s")
-                    return True
-                if elapsed >= timeout:
-                    rl.error(f"{name}: nach {timeout} s nicht wieder online (Status {state})")
-                    return False
-                await asyncio.sleep(poll)
+            if elapsed >= timeout:
+                rl.error(f"{name}: nach {timeout} s nicht wieder online (Status {state})")
+                return False
+            await asyncio.sleep(poll)
 
 
 async def notify(job_name: str, run_id: int, status: str, entries: list[dict], *, force: bool = False) -> None:

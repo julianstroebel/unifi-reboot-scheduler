@@ -33,6 +33,17 @@ def wait_for(url: str, timeout: float = 30) -> None:
     raise RuntimeError(f"{url} did not come up")
 
 
+def wait_run(c: httpx.Client, run_id: int, timeout: float = 180) -> dict:
+    deadline = time.time() + timeout
+    while True:
+        run = c.get(f"/api/runs/{run_id}").json()
+        if run["status"] != "running" or time.time() > deadline:
+            for line in run["log"]:
+                print(f"      [{line['level']}] {line['msg']}")
+            return run
+        time.sleep(2)
+
+
 def check(cond: bool, msg: str) -> None:
     if not cond:
         raise AssertionError(msg)
@@ -48,6 +59,30 @@ def unit_tests() -> None:
     check(convert_cron_dow("sat,sun") == "sat,sun", "cron Namen")
     check(convert_cron_dow("*/2") == "tue,thu,sat,sun", "cron */2 (So, Di, Do, Sa)")
     check(convert_cron_dow("5-7") == "fri,sat,sun", "cron 5-7 = Fr-So")
+
+    # Database created by v1.0.0 (without the "kind" columns) is migrated in place.
+    import sqlite3
+
+    from app import config, db
+    tmp = Path(tempfile.mkdtemp())
+    config.DATA_DIR, config.DB_PATH = tmp, tmp / "v100.db"
+    old = sqlite3.connect(config.DB_PATH)
+    old.executescript("""
+        CREATE TABLE jobs (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL,
+            enabled INTEGER NOT NULL DEFAULT 1, schedule TEXT NOT NULL, steps TEXT NOT NULL,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE runs (id INTEGER PRIMARY KEY AUTOINCREMENT, job_id INTEGER, job_name TEXT NOT NULL,
+            trigger TEXT NOT NULL, status TEXT NOT NULL, started_at TEXT NOT NULL, finished_at TEXT,
+            log TEXT NOT NULL DEFAULT '[]');
+        INSERT INTO jobs(name, schedule, steps, created_at, updated_at)
+            VALUES ('alt', '{"type": "manual"}', '[]', 'x', 'x');
+    """)
+    old.commit()
+    old.close()
+    db.init()
+    check(db.list_jobs()[0]["kind"] == "reboot", "Migration v1.0.0: bestehende Zeitpläne bleiben Neustarts")
+    db.init()
+    check(len(db.list_jobs()) == 1, "Migration ist wiederholbar")
 
 
 def api_tests() -> None:
@@ -87,6 +122,9 @@ def api_tests() -> None:
         check(inv[0]["error"] is None and len(inv[0]["sites"][0]["devices"]) == 6, "6 Geräte gefunden")
         site = inv[0]["sites"][0]
         devs = {d["name"]: d for d in site["devices"]}
+        check(devs["AP Wohnzimmer"]["update_available"] is True and devs["AP Wohnzimmer"]["firmware"] == "6.6.77",
+              "ausstehendes Update erkannt (Details nachgeladen)")
+        check(devs["Core Switch"]["update_available"] is False, "aktuelles Gerät ohne Update")
 
         def ref(name: str) -> dict:
             d = devs[name]
@@ -152,6 +190,35 @@ def api_tests() -> None:
         check(c.post(f"/api/runs/{rid}/cancel", headers=H).status_code == 200, "Lauf abbrechbar")
         time.sleep(1)
         check(c.get(f"/api/runs/{rid}").json()["status"] == "cancelled", "Status 'abgebrochen'")
+
+        print("Update tests")
+        upd = c.post("/api/jobs", headers=H, json={
+            "name": "Updates", "kind": "update", "schedule": {"type": "weekly", "days": [2], "time": "02:00"},
+            "steps": [
+                {"devices": [ref("Core Switch"), ref("AP Wohnzimmer")], "timeout": 120, "delay": 1},
+                {"devices": [ref("Switch Büro")], "timeout": 120},
+            ]}).json()
+        check(upd["kind"] == "update" and upd["next_run"] is not None, "Update-Zeitplan angelegt und geplant")
+        rid = c.post(f"/api/jobs/{upd['id']}/run", headers=H).json()["run_id"]
+        run = wait_run(c, rid)
+        msgs = [l["msg"] for l in run["log"]]
+        check(run["status"] == "success", f"Update-Kette erfolgreich (Status {run['status']})")
+        check(any(m.startswith("Core Switch: Firmware 7.1.66 ist aktuell") for m in msgs), "aktuelles Gerät übersprungen")
+        check(any(m.startswith("AP Wohnzimmer: Update abgeschlossen") and "7.0.83" in m for m in msgs),
+              "AP Wohnzimmer auf 7.0.83 aktualisiert")
+        check(any(m.startswith("Switch Büro: Update abgeschlossen") for m in msgs), "Switch Büro aktualisiert")
+        check(next(i for i, m in enumerate(msgs) if m.startswith("AP Wohnzimmer: Update abgeschlossen")) <
+              next(i for i, m in enumerate(msgs) if m.startswith("Switch Büro: Update gestartet")),
+              "Reihenfolge der Update-Kette eingehalten")
+        inv = c.get("/api/devices?refresh=1").json()
+        after = {d["name"]: d for d in inv[0]["sites"][0]["devices"]}
+        check(after["AP Wohnzimmer"]["update_available"] is False and after["AP Wohnzimmer"]["firmware"] == "7.0.83",
+              "Inventar zeigt neue Firmware")
+        manual = c.post("/api/devices/update", headers=H, json={"device": ref("AP Garten")}).json()
+        run = wait_run(c, manual["run_id"])
+        check(run["status"] == "success" and run["kind"] == "update", "manuelles Einzel-Update")
+        runs = c.get("/api/runs?limit=5").json()
+        check(runs[0]["kind"] == "update", "Läufe tragen den Typ")
 
         check(c.post("/api/logout", headers=H).status_code == 200 and c.get("/api/jobs").status_code == 401,
               "Logout beendet Session")

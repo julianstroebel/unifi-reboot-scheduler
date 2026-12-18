@@ -9,11 +9,15 @@ Endpoints used (relative to the detected prefix):
   GET  /sites/{siteId}/devices
   GET  /sites/{siteId}/devices/{deviceId}
   GET  /sites/{siteId}/devices/{deviceId}/statistics/latest
-  POST /sites/{siteId}/devices/{deviceId}/actions   {"action": "RESTART"}
+  POST /sites/{siteId}/devices/{deviceId}/actions   {"action": "RESTART" | "UPGRADE"}
 
-If the restart action is not available, the legacy endpoint
-  POST /api/s/{site}/cmd/devmgr {"cmd": "restart", "mac": ...}
+If an action is not available, the legacy endpoint
+  POST /api/s/{site}/cmd/devmgr {"cmd": "restart" | "upgrade", "mac": ...}
 is tried as a fallback with the same API key.
+
+Pending firmware updates are read from the device field "firmwareUpdatable" and, where
+the console accepts the API key there, from the legacy GET /api/s/{site}/stat/device
+("upgradable", "upgrade_to_firmware").
 """
 from __future__ import annotations
 
@@ -146,22 +150,85 @@ class UnifiClient:
 
     async def restart(self, site_id: str, device_id: str,
                       mac: str | None = None, site_ref: str | None = None) -> str:
+        return await self._device_action(site_id, device_id, "RESTART", "restart", mac, site_ref)
+
+    async def upgrade(self, site_id: str, device_id: str,
+                      mac: str | None = None, site_ref: str | None = None) -> str:
+        """Start the firmware update to the version the controller offers."""
+        return await self._device_action(site_id, device_id, "UPGRADE", "upgrade", mac, site_ref)
+
+    async def _legacy_base(self) -> str:
+        prefix = await self._p()
+        return "/proxy/network/api" if prefix.startswith("/proxy") else "/api"
+
+    async def _device_action(self, site_id: str, device_id: str, action: str, legacy_cmd: str,
+                             mac: str | None, site_ref: str | None) -> str:
         prefix = await self._p()
         try:
             await self._request("POST", f"{prefix}/sites/{site_id}/devices/{device_id}/actions",
-                                json={"action": "RESTART"})
+                                json={"action": action})
             return "integration"
         except UnifiError as exc:
-            if exc.status not in (400, 404, 405) or not mac or not site_ref:
+            if exc.status not in (400, 404, 405, 422) or not mac or not site_ref:
                 raise
-            legacy = "/proxy/network/api" if prefix.startswith("/proxy") else "/api"
-            await self._request("POST", f"{legacy}/s/{site_ref}/cmd/devmgr",
-                                json={"cmd": "restart", "mac": mac.lower()})
-            return "legacy"
+            first = exc
+        try:
+            await self._request("POST", f"{await self._legacy_base()}/s/{site_ref}/cmd/devmgr",
+                                json={"cmd": legacy_cmd, "mac": mac.lower()})
+        except UnifiError as exc:
+            raise UnifiError(f"Aktion {action} nicht unterstützt (Integration-API: {first}; "
+                             f"Legacy-API: {exc})", exc.status) from exc
+        return "legacy"
+
+    async def legacy_devices(self, site_ref: str) -> dict[str, dict] | None:
+        """Legacy device records keyed by lower-case MAC, or None if not accessible."""
+        if not site_ref:
+            return None
+        try:
+            data = await self._request("GET", f"{await self._legacy_base()}/s/{site_ref}/stat/device")
+        except UnifiError:
+            return None
+        items = data.get("data") if isinstance(data, dict) else None
+        if not isinstance(items, list):
+            return None
+        return {str(d.get("mac", "")).lower(): d for d in items if isinstance(d, dict)}
+
+    async def firmware_status(self, site_id: str, device_id: str, mac: str = "",
+                              site_ref: str = "") -> dict:
+        """Current state, firmware and whether an update is pending (True/False/None = unknown)."""
+        dev = await self.device(site_id, device_id)
+        status = {
+            "state": dev.get("state") or "UNKNOWN",
+            "current": dev.get("firmwareVersion") or "",
+            "available": dev.get("firmwareUpdatable") if isinstance(dev.get("firmwareUpdatable"), bool) else None,
+            "target": "",
+        }
+        legacy = await self.legacy_devices(site_ref) if mac else None
+        merge_legacy(status, (legacy or {}).get(mac.lower()))
+        return status
 
 
-def device_summary(dev: dict) -> dict:
+def merge_legacy(status: dict, legacy: dict | None) -> None:
+    """Complete update information from a legacy device record."""
+    if not legacy:
+        return
+    if status.get("available") is None and isinstance(legacy.get("upgradable"), bool):
+        status["available"] = legacy["upgradable"]
+    if status.get("available") and legacy.get("upgrade_to_firmware"):
+        status["target"] = str(legacy["upgrade_to_firmware"])
+    if not status.get("current") and legacy.get("version"):
+        status["current"] = str(legacy["version"])
+
+
+def device_summary(dev: dict, legacy: dict | None = None) -> dict:
     """Normalise a device record from the integration API."""
+    updatable = dev.get("firmwareUpdatable")
+    fw = {
+        "current": dev.get("firmwareVersion") or "",
+        "available": updatable if isinstance(updatable, bool) else None,
+        "target": "",
+    }
+    merge_legacy(fw, legacy)
     return {
         "device_id": dev.get("id"),
         "name": dev.get("name") or dev.get("macAddress") or dev.get("id"),
@@ -169,6 +236,8 @@ def device_summary(dev: dict) -> dict:
         "mac": dev.get("macAddress") or "",
         "ip": dev.get("ipAddress") or "",
         "state": dev.get("state") or "UNKNOWN",
-        "firmware": dev.get("firmwareVersion") or "",
+        "firmware": fw["current"],
+        "update_available": fw["available"],
+        "update_to": fw["target"],
         "features": dev.get("features") or [],
     }
